@@ -1,0 +1,25 @@
+server:
+  port: 8081
+  address: ${ORDER_MCP_BIND_ADDRESS:127.0.0.1}
+spring:
+  datasource:
+    url: ${ORDER_DB_URL:jdbc:mysql://127.0.0.1:3306/order-service?useUnicode=true&characterEncoding=utf8}
+    username: ${ORDER_DB_USER:root}
+    password: ${ORDER_DB_PASSWORD:root}
+  flyway:
+    enabled: true
+# 调用方身份令牌签名密钥：必须与调用方 agent 平台侧的密钥环境变量一致
+# （本服务读 CALLER_SECRET；调用方变量名可以不同，值必须相同）。
+# 生产环境应替换为强随机值并经密钥管理系统下发，或改为 mTLS/OAuth 服务间凭据。
+caller:
+  secret: ${CALLER_SECRET:dev-shared-secret-change-me}
+# 工单库只读数据源（工单查询 get_ticket/list_tickets 跨库读 cs_ticket）。
+# schema 归调用方客服平台工程 Flyway 管理，本服务只读不迁移。
+csdb:
+  url: ${CS_DB_URL:jdbc:mysql://127.0.0.1:3306/customer_service?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true}
+  user: ${CS_DB_USER:cs_app}
+  password: ${CS_DB_PASSWORD:cs_app_pwd}
+# 日志带 traceId（MDC）：调用方注入 traceId 参数后，本进程内所有日志自动携带，跨进程排障按 ID 关联
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %5p [traceId:%X{traceId:-}] %logger{36} - %m%n"
