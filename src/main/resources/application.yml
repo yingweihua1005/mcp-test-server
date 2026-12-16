@@ -2,6 +2,10 @@ server:
   port: 8081
   address: ${ORDER_MCP_BIND_ADDRESS:127.0.0.1}
 spring:
+  http:
+    client:
+      connect-timeout: 5s
+      read-timeout: 12s
   datasource:
     url: ${ORDER_DB_URL:jdbc:mysql://127.0.0.1:3306/order-service?useUnicode=true&characterEncoding=utf8}
     username: ${ORDER_DB_USER:root}

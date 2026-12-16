@@ -1,6 +1,6 @@
 # MCP 测试 Server
 
-演示 MCP（Model Context Protocol）工具能力的测试服务：提供订单查询、工单查询、实时天气地理等 **9 个工具**，同时支持 Streamable HTTP 与 SSE 两种传输方式。
+本服务提供订单、工单、天气地理和连通性验证等 **10 个工具**，同时支持 Streamable HTTP 与 SSE。
 
 > **数据全部虚构**：订单、收货人、手机号、地址、工单内容均为演示数据，手机号已掩码、地址只到区级，不含任何真实个人信息。
 
@@ -8,7 +8,7 @@
 
 ### 1. 环境要求
 
-- JDK 21
+- JDK 21，Spring Boot 3.5.16
 - Maven 3.8+
 - MySQL 8.x（本机即可）
 
@@ -55,6 +55,7 @@ mysql -h 127.0.0.1 -P 3306 -u root -p < demo-setup/cs_ticket_demo.sql
 | `get_terrain_elevation` | 查询城市所在地地形海拔（米） | 否 | 外网 |
 | `get_air_quality` | 查询城市当前 AQI、PM2.5、PM10 | 否 | 外网 |
 | `sum_amounts` | 两数求和（最小连通性验证用） | 否 | 无 |
+| `echo_ping` | 原样返回输入文本，用于验证工具发现与调用 | 否 | 无 |
 
 后 4 个天气地理工具走 [open-meteo](https://open-meteo.com/) 公共接口，**需要能访问外网**；无外网环境下会返回上游查询失败。金额字段以分为单位。
 
@@ -75,14 +76,14 @@ callerToken = userId : HMAC-SHA256(userId, secret)
 ```sh
 # 打印全部演示账号令牌
 CALLER_SECRET='dev-shared-secret-change-me' \
-  java -cp target/classes com.example.mcptest.DevTokenPrinter
+  java -cp target/test-classes:target/classes com.example.mcptest.security.DevTokenPrinter
 
 # 只签发指定 userId
 CALLER_SECRET='dev-shared-secret-change-me' \
-  java -cp target/classes com.example.mcptest.DevTokenPrinter 6
+  java -cp target/test-classes:target/classes com.example.mcptest.security.DevTokenPrinter 6
 ```
 
-> 需先执行过一次 `mvn compile` 生成 `target/classes`。`DevTokenPrinter` 只是本地命令行工具，**不注册 Bean、不暴露 HTTP 端点**，服务运行时它不存在。
+> 先执行 `mvn -s maven-settings.xml test-compile`。`DevTokenPrinter` 位于测试目录，仅用于本地演示，不进入服务 JAR。
 
 ### 密钥环境变量对应关系
 
@@ -140,11 +141,50 @@ export CALLER_SECRET="$(openssl rand -hex 32)"
 
 ## 链路追踪（可选）
 
-所有工具都接受一个可选的 `traceId` 入参。调用方注入后：
+所有工具接受可选的 `traceId`。传入后，查询工具会在返回文本前添加一行 `[mcp-timing]`，结构化数据保持不变。计时按实际操作累计，`auth` 表示身份校验，`db` 表示 Repository 执行查询的累计耗时，`upstream` 表示 HTTP 客户端请求的累计耗时，`total` 表示本次工具调用总耗时。未执行的操作不产生对应字段。返回 `String` 的工具始终保留原文。
 
-1. 本进程内所有日志自动携带该 traceId（MDC）；
-2. 工具返回文本最前面附加一行 `[mcp-timing] traceId=... tool=... auth=..ms db=..ms total=..ms`；
-3. 不传 `traceId` 时返回内容与不启用追踪时完全一致，schema 仅多一个可选参数，对共用调用方零破坏。
+## 开发与测试工具
+
+工程使用 MCP Java SDK 0.17.2 和独立的 `org.springaicommunity:mcp-annotations:0.8.0`。新建工具类时，使用 `@Component` 并实现 `McpTools` 接口。Spring 自动收集这些 Bean，按 `@Order` 排序。注解库按 Java 方法名扫描每个类中的 `@McpTool`，无需修改 `McpServerConfig`。当前统一发布只读工具，工具名必须唯一。
+
+```java
+@Component
+public class ExampleTools implements McpTools {
+
+    @Resource
+    private OrderService orderService;
+
+    @McpTool(name = "recent_orders", description = "查询当前用户的近期订单")
+    public List<OrderSummary> recentOrders() {
+        return orderService.listFor(CallerContext.getUserId());
+    }
+
+    @PublicTool
+    @McpTool(name = "ping", description = "检查连通性")
+    public String ping() {
+        return "pong";
+    }
+}
+```
+
+- **默认鉴权**。框架校验 `callerToken` 后才调用方法。业务代码通过 `CallerContext.getUserId()` 读取已验证身份，调用结束时恢复外层上下文。
+- **匿名访问**。只在允许公开的方法上添加 `@PublicTool`。公开方法不接收 `callerToken`，也不会继承外层用户身份。
+- **参数与结果**。只声明业务参数，使用 `@McpToolParam` 描述。Maven 已开启 `-parameters`。`callerToken` 和 `traceId` 由拦截器处理。对象和列表同时返回 JSON 文本及结构化结果。列表工具 `list_xxx` 的结构化字段名为 `xxx`，其他列表使用 `items`。
+- **异常处理**。允许对外展示的提示使用 `BusinessException`。底层 SQL 和请求异常详情不直接返回调用方。
+
+Streamable HTTP 和 SSE 共享同一份工具清单，MCP SDK 的 Servlet 处理 `/mcp`、`/sse` 和 `/message`。
+
+### 用现有 MySQL 验证查询工具
+
+```sh
+mvn -s maven-settings.xml -Dtest=MySqlLookupIT test
+```
+
+测试直接使用 `application.yml` 和环境变量指定的订单库、工单库，需要演示用户 6 名下已有订单和工单。测试服务只监听本机随机端口，通过 `/mcp` 查询两个列表和各一条详情，与数据库直接查询的结果比对，再验证用户 7 无法读取这些详情。测试关闭 Flyway 和 SQL 初始化，只执行查询，不创建表或导入数据。
+
+### 离线回归测试
+
+`mvn -s maven-settings.xml test` 验证两种传输的工具发现和调用。离线查询测试使用两个独立的 H2 内存库，订单库执行 V1 至 V4 的 Flyway 迁移。天气测试访问本机模拟 HTTP 服务。此命令不连接现有 MySQL。
 
 ## 重新生成种子数据
 
@@ -158,18 +198,44 @@ python3 test-support/generate_seed.py
 
 ```
 src/main/java/com/example/mcptest/
-  McpTestApplication.java     # 工具注册与两种传输装配
-  CallerAuth.java             # callerToken 签发与校验（HMAC-SHA256）
-  DevTokenPrinter.java        # 演示令牌签发 CLI（不注册 Bean）
-  StartupSafetyCheck.java     # 占位密钥 + 对外绑定 的启动自检
-  Traced.java                 # traceId 传播与分段计时
-  OrderLookupService.java     # 订单查询（归属过滤）
-  TicketLookupService.java    # 工单查询（归属过滤 + 未初始化降级）
-  OrderMapper.java            # 订单 SQL（MyBatis-Plus）
-  CsDbConfig.java             # 工单库只读数据源
-  WorldDataService.java       # 天气 / 地理 / 空气质量上游调用
-demo-setup/cs_ticket_demo.sql # 工单演示数据（可选，手工执行）
-test-support/generate_seed.py # 订单种子数据生成脚本
+  McpTestApplication.java          # 应用启动入口
+  config/
+    McpServerConfig.java           # Streamable HTTP / SSE 传输与 Server 装配、工具汇总
+    McpToolProvider.java           # 扫描工具方法，检查工具名是否重复
+    McpToolInterceptor.java        # 参数校验、鉴权、追踪、结果转换和异常处理
+    CsDbConfig.java                # 独立的工单库 JdbcClient
+  tool/
+    McpTools.java                  # 自动收集工具组件的标记接口
+    OrderTools.java                # get_order / list_orders
+    TicketTools.java               # get_ticket / list_tickets
+    WorldDataTools.java            # 城市、天气、海拔、空气质量
+    VerificationTools.java         # sum_amounts / echo_ping
+  service/                         # OrderService、TicketService、WorldDataService 接口
+    impl/
+      OrderServiceImpl.java        # 只读事务、订单详情组装和列表上限
+      TicketServiceImpl.java       # 当前用户工单详情和最近 20 条工单
+      WorldDataServiceImpl.java    # 城市校验、定位和查询结果组装
+  repository/
+    OrderRepository.java           # 订单、商品和物流 SQL
+    TicketRepository.java          # 独立工单库查询和未初始化错误识别
+  client/
+    OpenMeteoClient.java           # 外部 API 的地址、参数和 HTTP 请求
+  dto/                             # OrderSummary、OrderView、TicketView
+  exception/
+    BusinessException.java         # 可返回给调用方的业务提示
+    TicketDataNotInitializedException.java  # 工单库或表缺失时的初始化提示
+  security/
+    PublicTool.java                # 允许指定方法匿名调用
+    CallerContext.java             # 当前同步调用的用户身份
+    CallerAuth.java                # 校验 callerToken 并提取用户 ID
+  bootstrap/
+    StartupSafetyCheck.java        # 演示密钥与监听地址的启动检查
+  observability/
+    Traced.java                    # traceId 传播与分段计时
+src/test/java/com/example/mcptest/security/
+  DevTokenPrinter.java             # 本地演示令牌签发 CLI
+demo-setup/cs_ticket_demo.sql      # 工单演示数据（可选，手工执行）
+test-support/generate_seed.py      # 订单种子数据生成脚本
 ```
 
 ## License

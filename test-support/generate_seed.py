@@ -27,7 +27,8 @@ RECIPIENTS = [
     ("陈女士", "136****7134", "北京市朝阳区"),
     ("赵先生", "135****0861", "浙江省杭州市滨江区"),
 ]
-CARRIERS = ["顺丰速运", "京东物流", "中通快递"]
+CARRIERS = [("顺丰速运", "SF"), ("京东物流", "JD"), ("中通快递", "ZT")]
+ORDER_COUNT = 100
 
 
 def quoted(value):
@@ -40,18 +41,16 @@ def quoted(value):
 
 def insert(table, columns, values):
     names = ",".join("`" + name + "`" for name in columns)
-    return "INSERT INTO `" + table + "` (" + names + ") VALUES (" + ",".join(map(quoted, values)) + ");"
+    row = ",".join(map(quoted, values))
+    return f"INSERT INTO `{table}` ({names}) VALUES ({row});"
 
 
 def stamp(value):
     return value.strftime("%Y-%m-%d %H:%M:%S")
 
 
-lines = ["-- Fixed, fictional data. Regenerate with test-support/generate_seed.py."]
-for product_id, (sku, name, specification, price) in enumerate(PRODUCTS, 1):
-    lines.append(insert("product", ["id", "sku", "name", "specification", "price_cents"], [product_id, sku, name, specification, price]))
-
-for order_id in range(1, 101):
+def order_rows(order_id):
+    lines = []
     number = {1: "A100", 2: "B739", 3: "C846"}.get(order_id, f"ORD-202611-{order_id:04d}")
     status = "已签收" if order_id in (1, 3) or order_id % 4 == 0 else ["运输中", "派送中", "待发货"][order_id % 3]
     if order_id == 2:
@@ -59,12 +58,12 @@ for order_id in range(1, 101):
     day = {"已签收": 3, "运输中": 6, "派送中": 5, "待发货": 8}[status]
     placed = datetime(2026, 11, day, 8, 0) + timedelta(minutes=25 * (order_id % 20))
     recipient, phone, destination = RECIPIENTS[(order_id - 1) % len(RECIPIENTS)]
-    carrier = CARRIERS[(order_id - 1) % len(CARRIERS)]
+    carrier, prefix = CARRIERS[(order_id - 1) % len(CARRIERS)]
     product_ids = [((order_id * 3 + offset) % len(PRODUCTS)) + 1 for offset in range(1 + order_id % 3)]
     items = [(pid, 1 + (order_id + pid) % 3, PRODUCTS[pid - 1][3]) for pid in product_ids]
     freight = 0 if order_id % 3 == 0 else 1200
     total = sum(quantity * price for _, quantity, price in items) + freight
-    tracking = f"{['SF', 'JD', 'ZT'][(order_id - 1) % 3]}202611{order_id:06d}"
+    tracking = f"{prefix}202611{order_id:06d}"
     estimated = placed + timedelta(days=3)
     signed_by = ("本人签收" if order_id % 2 else "前台代收") if status == "已签收" else None
     lines.append(insert("order", ["id", "order_no", "placed_at", "order_status", "currency", "freight_cents", "total_cents", "recipient", "masked_phone", "destination", "carrier", "tracking_no", "logistics_status", "estimated_delivery", "signed_by"],
@@ -81,7 +80,21 @@ for order_id in range(1, 101):
         events.append((placed + timedelta(days=2, hours=5), destination, "已签收", signed_by))
     for time, location, event_status, description in events:
         lines.append(insert("order_logistics_event", ["order_id", "event_time", "location", "status", "description"], [order_id, stamp(time), location, event_status, description]))
+    return lines
 
-target = Path(__file__).resolve().parents[1] / "src/main/resources/db/migration/V2__sample_orders.sql"
-target.write_text("\n".join(lines) + "\n", encoding="utf-8")
-print(f"generated {target.name}: {100} orders, {len(PRODUCTS)} products")
+
+def main():
+    lines = ["-- Fixed, fictional data. Regenerate with test-support/generate_seed.py."]
+    for product_id, (sku, name, specification, price) in enumerate(PRODUCTS, 1):
+        lines.append(insert("product", ["id", "sku", "name", "specification", "price_cents"], [product_id, sku, name, specification, price]))
+
+    for order_id in range(1, ORDER_COUNT + 1):
+        lines.extend(order_rows(order_id))
+
+    target = Path(__file__).resolve().parents[1] / "src/main/resources/db/migration/V2__sample_orders.sql"
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print(f"generated {target.name}: {ORDER_COUNT} orders, {len(PRODUCTS)} products")
+
+
+if __name__ == "__main__":
+    main()

@@ -27,7 +27,7 @@ USE `customer_service`;
 
 -- 2) 建表：字段与客服平台工程 V14__ticket_schema.sql 保持一致，
 --    并补上 V25 多租户加的 tenant_id 列（默认 platform），避免与真实 schema 漂移。
---    本服务只读，查询列见 TicketLookupService。
+--    本服务只读，查询列见 TicketRepository。
 CREATE TABLE IF NOT EXISTS cs_ticket (
     id BIGINT PRIMARY KEY AUTO_INCREMENT,
     ticket_no VARCHAR(40) NOT NULL UNIQUE,
